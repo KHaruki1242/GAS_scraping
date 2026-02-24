@@ -6,37 +6,47 @@ function ParserScraping() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName("シート1");
 
-  // すでに記録されているURL一覧を取得（3列目）
-  const existingUrls = sheet.getRange(3, 3, sheet.getLastRow()).getValues().flat();
+  const lastRow = sheet.getLastRow();
+  const existingUrls = lastRow >= 3 ? sheet.getRange(3, 3, lastRow - 2).getValues().flat() : [];
 
-  // スクレイピング対象ブロックを抽出
-  const topic_block = Parser.data(content).from('<div class="col2-wrap-in2 wid1200">').to('<div class="com-pager wid1200">').build();
-  const content_block = Parser.data(topic_block).from('<p class="name">').to('<p class="com-coverbox">').iterate();
+  // 1. 記事リスト全体を抽出
+  const topic_block = Parser.data(content).from('<ul class="com-blog-mainlist">').to('</ul>').build();
+  // 2. 記事1つ分（liタグ）ごとに分割
+  const content_block = Parser.data(topic_block).from('<li class="sep-hr">').to('</li>').iterate();
 
   let newArticles = [];
 
-  // 各記事のデータ抽出（最大10件）
-  for (let i = 0; i < Math.min(content_block.length, 10); i++) {
-    const article = content_block[i];
+  for (let i = 0; i < content_block.length; i++) {
+    const articleHtml = content_block[i];
 
-    const date = Parser.data(article).from('<p class="date wf-a">').to('</p>').build();
-    const title = Parser.data(article).from('<h3 class="title">').to('</h3>').build();
-    const urlPath = Parser.data(article).from('<a href="').to('">').build();
+    // 日付を抽出
+    const date = Parser.data(articleHtml).from('<p class="date wf-a">').to('</p>').build().trim();
+    
+    // 【最重要】タイトルとURLがセットになっている <h3 class="title"> の中身だけをまず切り出す
+    const titlePartHtml = Parser.data(articleHtml).from('<h3 class="title">').to('</h3>').build();
+    
+    // その「タイトル専用の塊」の中から href を探せば、他のリンクと混ざることは絶対にありません
+    const urlPath = Parser.data(titlePartHtml).from('<a href="').to('">').build();
+    
+    // 題名を抽出（HTMLタグを除去して純粋な文字に）
+    const title = titlePartHtml.replace(/<[^>]+>/g, "").trim();
+
+    // 異常なURLや空データを無視
+    if (!urlPath || urlPath.includes("itemtype") || !urlPath.includes("/detail/")) continue;
+
     const fullUrl = "https://sakurazaka46.com" + urlPath;
 
-    // 未登録URLのみリストに追加（新しい順に）
     if (!existingUrls.includes(fullUrl)) {
       newArticles.push([date, title, fullUrl]);
     }
+    if (newArticles.length >= 10) break;
   }
 
-  // 新しい記事を一番上に追加（上から順に挿入）
   if (newArticles.length > 0) {
-    // 既存のデータを下にずらす
-    const currentLastRow = sheet.getLastRow();
-    sheet.insertRows(3, newArticles.length); // データ開始位置が3行目ならそこから挿入
-
-    // 新しい記事を先頭にセット
-    sheet.getRange(3, 1, newArticles.length, 3).setValues(newArticles);
+    // トリガー運用とのことなので、新しい順に1枚ずつ一番上（3行目）へ差し込みます
+    newArticles.reverse().forEach(article => {
+      sheet.insertRowBefore(3);
+      sheet.getRange(3, 1, 1, 3).setValues([article]);
+    });
   }
 }
